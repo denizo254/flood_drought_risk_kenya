@@ -209,4 +209,4 @@ Intended to support climate risk monitoring, anticipatory action and prioritisat
 ## Author
 
 **Denis Lelaono** — Data Scientist  
-Email: marklelaono933@gmail.com
+Email: lelaonodenis@gmail.com
