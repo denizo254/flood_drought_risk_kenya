@@ -7,7 +7,7 @@ CLASS_LABELS = ["Normal", "Watch", "Warning", "Alert"]
 
 def _classify(score: pd.Series, classes: dict) -> pd.Series:
     bins = [-np.inf, classes["watch"], classes["warning"], classes["alert"], np.inf]
-    return pd.cut(score, bins=bins, labels=CLASS_LABELS, right=False)
+    return pd.cut(score, bins=bins, labels=CLASS_LABELS, right=False).astype(object).fillna("No data")
 
 
 def compute_hazard_indices(gdf: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFrame:
@@ -30,14 +30,25 @@ def compute_hazard_indices(gdf: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFr
         raise ValueError("hazard.drought_weights must sum to 1.0")
 
     gdf = gdf.copy()
-    spi = gdf[cols["spi"]].fillna(0)
-    ndvi = gdf[cols["ndvi_deviation"]].fillna(0)
+    name_col = cols.get("county_name")
+    # Missing SPI must not read as "normal rainfall": those counties get no score and no class.
+    spi = gdf[cols["spi"]]
+    no_spi = spi.isna()
+    if no_spi.any():
+        names = gdf.loc[no_spi, name_col].tolist() if name_col in gdf else int(no_spi.sum())
+        print(f"  [warn] No SPI for {names}: hazard left as NaN (class 'No data').")
+    # A missing NDVI term only removes vegetation evidence; drought still rests on SPI.
+    ndvi_raw = gdf[cols["ndvi_deviation"]]
+    if ndvi_raw.isna().any():
+        print(f"  [warn] NDVI deviation missing for {int(ndvi_raw.isna().sum())} counties: "
+              "vegetation term set to 0 (drought may be understated).")
+    ndvi = ndvi_raw.fillna(0)
     s, n = hz["spi_saturation"], hz["ndvi_saturation"]
 
     # In a dry month, a small total can still be a large SPI (Turkana: 42 mm = SPI 1.2 in
     # Dec 2025). That is unusual rain, not flood hazard, so require a minimum amount.
     enough_rain = gdf[cols["avg_rainfall"]].fillna(0) >= hz["flood_min_rain_mm"]
-    flood = (spi / s).clip(0, 1).where(enough_rain, 0.0)
+    flood = (spi / s).clip(0, 1).where(enough_rain, 0.0).where(~no_spi)
     drought = w["rainfall"] * (-spi / s).clip(0, 1) + w["vegetation"] * (-ndvi / n).clip(0, 1)
 
     gdf[cols["flood_hazard"]] = flood
@@ -46,14 +57,16 @@ def compute_hazard_indices(gdf: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFr
     gdf[cols["drought_class"]] = _classify(drought, hz["classes"])
 
     top = np.maximum(flood, drought)
-    gdf[cols["dominant_hazard"]] = np.where(
-        top < hz["classes"]["watch"], "None", np.where(flood >= drought, "Flood", "Drought")
+    gdf[cols["dominant_hazard"]] = np.select(
+        [no_spi, top < hz["classes"]["watch"], flood >= drought],
+        ["No data", "None", "Flood"],
+        default="Drought",
     )
     floor = hz["exposure_floor"]
     gdf[cols["priority"]] = top * (floor + (1 - floor) * gdf[cols["exposure"]].fillna(0))
 
     print(f"  [OK] Hazard indices computed for {len(gdf)} counties.")
     for label, col in (("Flood", cols["flood_class"]), ("Drought", cols["drought_class"])):
-        counts = gdf[col].value_counts().reindex(CLASS_LABELS, fill_value=0)
+        counts = gdf[col].value_counts().reindex(CLASS_LABELS + ["No data"], fill_value=0)
         print(f"    {label:<8}: " + "  ".join(f"{k}={v}" for k, v in counts.items()))
     return gdf

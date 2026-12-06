@@ -1,7 +1,7 @@
 import geopandas as gpd
 from pathlib import Path
 
-from src.ingestion.checksum import save_checksum, verify_checksum
+from src.ingestion.checksum import register_or_verify, save_checksum, verify_checksum
 
 _GEOBOUNDARIES_URL = (
     "https://github.com/wmgeolab/geoBoundaries/raw/main/"
@@ -19,7 +19,7 @@ def ingest_boundaries(config: dict) -> Path:
         return dest
 
     if dest.exists():
-        save_checksum(dest, checksum_dir)
+        register_or_verify(dest, checksum_dir)  # raises if a recorded checksum no longer matches
         print(f"  [OK] County boundaries registered: {dest.name}")
         return dest
 

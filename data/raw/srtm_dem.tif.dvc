@@ -1,5 +1,5 @@
 outs:
-- md5: 61b234fbd1a5ca87a7c0305fa910b349
-  size: 104361297
+- md5: ead22632eb034a60e31867d13f3dc5be
+  size: 120875535
   hash: md5
   path: srtm_dem.tif

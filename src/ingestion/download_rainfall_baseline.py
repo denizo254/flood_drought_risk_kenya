@@ -7,7 +7,8 @@ import rasterio
 from rasterio.windows import from_bounds
 from pathlib import Path
 
-from src.ingestion.checksum import save_checksum
+from src.ingestion.checksum import register_or_verify, save_checksum
+from src.ingestion.coverage import archive, covers_bbox
 
 
 def _crop_to_bbox(src_path: Path, dest: Path, bbox: list) -> None:
@@ -43,6 +44,13 @@ def ingest_rainfall_baseline(config: dict) -> list:
     paths = baseline_paths(config)
     paths[0].parent.mkdir(parents=True, exist_ok=True)
 
+    for p in paths:
+        if p.exists():
+            register_or_verify(p, checksum_dir)
+            # A file cropped to an older, smaller AOI box would silently drop area from
+            # the climatology; archive it and fetch it again for the current box.
+            if not covers_bbox(p, ing["kenya_bbox"]):
+                archive(p, checksum_dir, f"does not cover kenya_bbox {ing['kenya_bbox']}")
     missing = [p for p in paths if not p.exists()]
     if not missing:
         print(f"  [skip] Rainfall baseline already present ({len(paths)} years).")
@@ -65,7 +73,9 @@ def ingest_rainfall_baseline(config: dict) -> list:
             with gzip.open(gz_path, "rb") as f_in, open(tif_path, "wb") as f_out:
                 shutil.copyfileobj(f_in, f_out)
 
-            _crop_to_bbox(tif_path, dest, ing["kenya_bbox"])
+            cropped = tmp_dir / dest.name
+            _crop_to_bbox(tif_path, cropped, ing["kenya_bbox"])
+            shutil.move(str(cropped), dest)  # complete file only, never a partial write
             save_checksum(dest, checksum_dir)
             gz_path.unlink()
             tif_path.unlink()

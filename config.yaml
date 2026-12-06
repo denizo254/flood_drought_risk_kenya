@@ -87,14 +87,17 @@ ingestion:
   timeout_seconds: 120
   chunk_size: 8192
 
-  # Kenya bounding box [west, south, east, north]
-  kenya_bbox: [33.9, -4.8, 42.0, 5.0]
+  # Kenya bounding box [west, south, east, north], on the 0.05° CHIRPS grid.
+  # North was 5.0, which cut 3,700 km² (5%) of northern Turkana (Kenya reaches 5.43° N).
+  # Raw rasters that do not cover this box are archived and re-downloaded automatically.
+  kenya_bbox: [33.9, -4.8, 42.0, 5.5]
 
   # WorldPop Kenya 2020 population (no auth required)
   worldpop_url: "https://data.worldpop.org/GIS/Population/Global_2000_2020/2020/KEN/ken_ppp_2020.tif"
 
-  # OpenTopography SRTM DEM (free API key — https://portal.opentopography.org/login)
-  # Override via env var OPENTOPO_API_KEY
+  # DEM source: "nasadem" (reprocessed SRTM via Planetary Computer, no account needed)
+  # or "opentopography" (SRTMGL3; free API key via env var OPENTOPO_API_KEY or below)
+  dem_source: "nasadem"
   opentopo_api_key: ""
 
   # MODIS NDVI baseline: same calendar month averaged over these years

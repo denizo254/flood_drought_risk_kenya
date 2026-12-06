@@ -1,4 +1,4 @@
-"""Download WorldPop Kenya population density (2020, 1 km resolution)."""
+"""Download WorldPop Kenya 2020 population counts per pixel (ppp, 3 arc-second / ~100 m)."""
 import requests
 from pathlib import Path
 from tqdm import tqdm
@@ -21,18 +21,20 @@ def ingest_population(config: dict) -> Path:
         return dest
 
     url = config["ingestion"].get("worldpop_url", _WORLDPOP_URL)
-    print(f"  Downloading Kenya population raster (WorldPop 2020, 1 km)...")
+    print(f"  Downloading Kenya population raster (WorldPop 2020, ~100 m)...")
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     with requests.get(url, stream=True, timeout=300) as r:
         r.raise_for_status()
         total = int(r.headers.get("content-length", 0))
-        with open(dest, "wb") as f, tqdm(
+        part = dest.with_name(dest.name + ".part")
+        with open(part, "wb") as f, tqdm(
             total=total, unit="B", unit_scale=True, desc=dest.name
         ) as bar:
             for chunk in r.iter_content(chunk_size=8192):
                 f.write(chunk)
                 bar.update(len(chunk))
+        part.replace(dest)  # only a complete download gets the final name
 
     save_checksum(dest, checksum_dir)
     print(f"  [OK] Population raster saved: {dest.name}")

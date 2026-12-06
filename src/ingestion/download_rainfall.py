@@ -4,25 +4,39 @@ import requests
 from pathlib import Path
 from tqdm import tqdm
 
-from src.ingestion.checksum import save_checksum, verify_checksum
+from src.ingestion.checksum import register_or_verify, verify_checksum
 
 
 def _download_file(url: str, dest: Path, timeout: int, chunk_size: int) -> None:
+    """Stream to a .part file and rename on success, so an interrupted download never
+    leaves a truncated file that later runs would treat as complete."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with requests.get(url, stream=True, timeout=timeout) as r:
-        r.raise_for_status()
-        total = int(r.headers.get("content-length", 0))
-        with open(dest, "wb") as f, tqdm(
-            total=total, unit="B", unit_scale=True, desc=dest.name
-        ) as bar:
-            for chunk in r.iter_content(chunk_size=chunk_size):
-                f.write(chunk)
-                bar.update(len(chunk))
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with requests.get(url, stream=True, timeout=timeout) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length", 0))
+            with open(part, "wb") as f, tqdm(
+                total=total, unit="B", unit_scale=True, desc=dest.name
+            ) as bar:
+                for chunk in r.iter_content(chunk_size=chunk_size):
+                    f.write(chunk)
+                    bar.update(len(chunk))
+        part.replace(dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def _decompress_gz(src: Path, dest: Path) -> None:
-    with gzip.open(src, "rb") as f_in, open(dest, "wb") as f_out:
-        shutil.copyfileobj(f_in, f_out)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with gzip.open(src, "rb") as f_in, open(part, "wb") as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        part.replace(dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def ingest_rainfall(config: dict) -> Path:
@@ -51,6 +65,6 @@ def ingest_rainfall(config: dict) -> Path:
         print(f"  Decompressing {compressed_path.name}...")
         _decompress_gz(compressed_path, extracted_path)
 
-    save_checksum(extracted_path, checksum_dir)
+    register_or_verify(extracted_path, checksum_dir)
     print(f"  [OK] Rainfall raster ready: {extracted_path.name}")
     return extracted_path

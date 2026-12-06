@@ -19,7 +19,7 @@ st.set_page_config(
 CLASS_ORDER = ["Normal", "Watch", "Warning", "Alert"]
 FLOOD_COLORS = dict(zip(CLASS_ORDER, ["#E8EEF4", "#9ECAE1", "#3182BD", "#08306B"]))
 DROUGHT_COLORS = dict(zip(CLASS_ORDER, ["#F4F0E8", "#FDD49E", "#FC8D59", "#B30000"]))
-HAZARD_COLORS = {"Flood": "#3182BD", "Drought": "#FC8D59", "None": "#BBBBBB"}
+HAZARD_COLORS = {"Flood": "#3182BD", "Drought": "#FC8D59", "None": "#BBBBBB", "No data": "#E0E0E0"}
 
 MAP_LAYERS = {
     "Priority score": ("priority_score", "YlOrRd", (0, 1)),
@@ -38,8 +38,13 @@ def _simplify(coords, p=3):
 
 @st.cache_data
 def load_data():
-    df = pd.read_csv(ROOT / "outputs" / "reports" / "county_risk_report.csv")
-    with open(ROOT / "data" / "raw" / "kenya_counties.geojson") as f:
+    # keep_default_na=False: the literal hazard label "None" must not be parsed as NaN,
+    # which dropped every no-hazard county from the map and ranking filter.
+    df = pd.read_csv(
+        ROOT / "outputs" / "reports" / "county_risk_report.csv",
+        keep_default_na=False, na_values=[""],
+    )
+    with open(ROOT / "data" / "raw" / "kenya_counties.geojson", encoding="utf-8") as f:
         geojson = json.load(f)
     for feat in geojson["features"]:
         feat["id"] = feat["properties"]["shapeName"]
@@ -70,7 +75,7 @@ with st.sidebar:
     st.divider()
 
     layer = st.radio("Map layer", list(MAP_LAYERS))
-    hazards = ["Drought", "Flood", "None"]
+    hazards = [h for h in HAZARD_COLORS if h in set(df["dominant_hazard"])]
     selected_hazards = st.multiselect("Dominant hazard", hazards, default=hazards)
     st.divider()
     selected_county = st.selectbox("County spotlight", sorted(df["shapeName"]))
@@ -80,8 +85,8 @@ filtered = df[df["dominant_hazard"].isin(selected_hazards)]
 # ── Header ────────────────────────────────────────────────────────────────────
 st.title("Kenya Flood & Drought Hazard Monitor")
 st.caption(
-    "Sources: CHIRPS v2.0 (SPI-1 against 1991–2020) · MODIS MOD13A3 NDVI · WorldPop 2020 · "
-    "SRTM  |  Flood and drought are scored separately on fixed thresholds; "
+    "Sources: CHIRPS v2.0 (SPI-1 against 1991–2020) · MODIS MOD13A1 NDVI (vs 2019–2023) · "
+    "KNBS 2019 Census  |  Flood and drought are scored separately on fixed thresholds; "
     "population only orders counties within a class."
 )
 
@@ -258,10 +263,10 @@ st.plotly_chart(fig_heat, use_container_width=True)
 st.divider()
 with st.expander("Full county data table", expanded=False):
     display = (
-        filtered[["shapeName", "priority_score", "dominant_hazard", "drought_class",
-                  "flood_class", "avg_rainfall_mm", "clim_mean_rainfall_mm",
-                  "rainfall_pct_of_normal", "spi_1", "ndvi_deviation",
-                  "population_total", "pop_density_per_km2"]]
+        df[["shapeName", "priority_score", "dominant_hazard", "drought_class",
+            "flood_class", "avg_rainfall_mm", "clim_mean_rainfall_mm",
+            "rainfall_pct_of_normal", "spi_1", "ndvi_deviation",
+            "population_total", "pop_density_per_km2"]]
         .sort_values("priority_score", ascending=False)
         .rename(columns={
             "shapeName":              "County",

@@ -1,3 +1,4 @@
+import numpy as np
 import geopandas as gpd
 from pathlib import Path
 
@@ -15,14 +16,14 @@ def compute_slope_susceptibility(
     Reported as context only, not scored: at county scale, high relief marks flash-flood
     highlands, but the counties that flood most often (Tana River, Budalangi in Busia,
     the Kano plains) are flat riverine lowlands, so the sign of the effect is not fixed.
-    Falls back to zeros when the DEM is absent.
+    NaN when the DEM is absent (zero would read as 'flat').
     """
     col = config["columns"]["slope"]
 
     if not dem_path.exists():
-        print(f"  [warn] DEM not found ({dem_path.name}) — using zeros.")
+        print(f"  [warn] DEM not found ({dem_path.name}) — terrain variability left as NaN.")
         gdf = gdf.copy()
-        gdf[col] = 0.0
+        gdf[col] = np.nan
         return gdf
 
     relief = zonal(gdf, dem_path, ["std"], config)["std"]

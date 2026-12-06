@@ -5,8 +5,10 @@ Usage: python pipeline.py [--config config.yaml]
 import sys
 import argparse
 import yaml
+import rasterio
 import geopandas as gpd
 from pathlib import Path
+from shapely.geometry import box
 
 from src.ingestion.download_rainfall import ingest_rainfall
 from src.ingestion.download_rainfall_baseline import ingest_rainfall_baseline
@@ -14,7 +16,7 @@ from src.ingestion.download_boundaries import ingest_boundaries
 from src.ingestion.download_population import ingest_population
 from src.ingestion.download_dem import ingest_dem
 from src.ingestion.download_ndvi import ingest_ndvi
-from src.preprocessing.clip_raster import clip_raster_to_aoi
+from src.preprocessing.harmonize import crop_to_reference_grid
 from src.indicators.rainfall_anomaly import compute_rainfall_anomaly
 from src.indicators.ndvi_deviation import compute_ndvi_deviation
 from src.indicators.population_density import compute_population_exposure
@@ -32,8 +34,39 @@ def _try_ingest(fn, config: dict, label: str) -> None:
 
 
 def load_config(config_path: str = "config.yaml") -> dict:
-    with open(config_path, "r") as f:
+    with open(config_path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def _check_rainfall_period(raster_path: Path, config: dict) -> None:
+    """
+    Rainfall file names are fixed in config, so changing ingestion.year/month alone would
+    silently re-use the old month. CHIRPS records its source file name in the TIFF tags;
+    refuse to run if it names a different month.
+    """
+    ing = config["ingestion"]
+    expected = f"{ing['year']}.{int(ing['month']):02d}"
+    with rasterio.open(raster_path) as src:
+        doc = src.tags().get("TIFFTAG_DOCUMENTNAME", "")
+    if doc and expected not in doc:
+        raise ValueError(
+            f"{raster_path.name} is CHIRPS '{Path(doc).name}', but config asks for {expected}. "
+            "Update the data.rainfall_* file names in config.yaml for the new period."
+        )
+
+
+def _check_aoi_coverage(gdf: gpd.GeoDataFrame, grid_path: Path, config: dict) -> None:
+    """Report county area outside the rainfall grid: it is excluded from the SPI."""
+    eq = "ESRI:102022"  # Africa Albers Equal Area
+    with rasterio.open(grid_path) as src:
+        grid = gpd.GeoSeries([box(*src.bounds)], crs=src.crs).to_crs(eq).iloc[0]
+    counties = gdf.to_crs(eq)
+    outside = counties.geometry.difference(grid).area / 1e6
+    total = counties.geometry.area / 1e6
+    for name, km2, tot in zip(gdf[config["columns"]["county_name"]], outside, total):
+        if km2 > 1:
+            print(f"  [warn] {name}: {km2:,.0f} km2 ({100 * km2 / tot:.1f}%) lies outside the "
+                  f"AOI box {config['ingestion']['kenya_bbox']} and is not analysed.")
 
 
 def run_pipeline(config: dict) -> gpd.GeoDataFrame:
@@ -50,27 +83,39 @@ def run_pipeline(config: dict) -> gpd.GeoDataFrame:
     baseline_paths = ingest_rainfall_baseline(config)
     ingest_population(config)
     _try_ingest(ingest_dem, config, "DEM (set OPENTOPO_API_KEY to enable)")
-    _try_ingest(ingest_ndvi, config, "NDVI (set EARTHDATA_USERNAME/PASSWORD to enable)")
+    _try_ingest(ingest_ndvi, config, "NDVI (Planetary Computer unreachable)")
 
     # ── 2. Preprocessing ───────────────────────────────────────────────────────
-    print("\n[2/6] Clipping raster to Kenya boundary...")
+    print("\n[2/6] Cropping current rainfall to the baseline grid...")
+    _check_rainfall_period(rainfall_raw_path, config)
+    # Same pixels as the 1991-2020 baseline, so SPI compares like with like. Masking only
+    # the current month to the county polygons (the old step) shifted coastal county
+    # means by up to 14%. Regenerated every run: it is cheap and can never go stale.
     clipped_path = processed_dir / config["data"]["rainfall_clipped"]
-    if clipped_path.exists():
-        print(f"  [skip] Clipped raster already exists.")
-    else:
-        clip_raster_to_aoi(
-            raster_path=rainfall_raw_path,
-            aoi_path=counties_path,
-            output_path=clipped_path,
-            nodata=config["zonal_stats"]["nodata"],
-        )
+    crop_to_reference_grid(
+        raster_path=rainfall_raw_path,
+        reference_path=baseline_paths[0],
+        output_path=clipped_path,
+        nodata=config["zonal_stats"]["nodata"],
+    )
 
     # ── 3. Load boundaries ─────────────────────────────────────────────────────
     print("\n[3/6] Loading county boundaries...")
     gdf = gpd.read_file(counties_path)
     if gdf.crs is None:
         gdf = gdf.set_crs(config["project"]["crs"])
+    elif gdf.crs != config["project"]["crs"]:
+        gdf = gdf.to_crs(config["project"]["crs"])
+    if gdf.geometry.isna().any() or gdf.geometry.is_empty.any():
+        raise ValueError("County layer has null or empty geometries.")
+    if not gdf.is_valid.all():
+        print(f"  [warn] Repairing {int((~gdf.is_valid).sum())} invalid county geometries (make_valid).")
+        gdf["geometry"] = gdf.geometry.make_valid()
+    name_col = config["columns"]["county_name"]
+    if gdf[name_col].duplicated().any():
+        raise ValueError(f"Duplicate county names: {gdf.loc[gdf[name_col].duplicated(), name_col].tolist()}")
     print(f"  [OK] {len(gdf)} counties loaded (CRS: {gdf.crs}).")
+    _check_aoi_coverage(gdf, clipped_path, config)
 
     # ── 4. Compute indicators ──────────────────────────────────────────────────
     print("\n[4/6] Computing indicators...")
