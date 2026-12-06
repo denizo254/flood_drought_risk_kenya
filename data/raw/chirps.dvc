@@ -1,0 +1,6 @@
+outs:
+- md5: b2bf80acd23d10176d97c3db8f488e89.dir
+  size: 4209410
+  nfiles: 30
+  hash: md5
+  path: chirps

@@ -1,4 +1,5 @@
 import numpy as np
+import rasterio
 import geopandas as gpd
 from pathlib import Path
 from scipy import stats
@@ -28,6 +29,19 @@ def _spi(value: float, history: np.ndarray) -> float:
     return float(stats.norm.ppf(np.clip(h, 1e-4, 1 - 1e-4)))
 
 
+def _check_same_grid(raster_path: Path, baseline_paths: list) -> None:
+    """Current and baseline rainfall must cover identical pixels, or the anomaly is biased."""
+    with rasterio.open(raster_path) as src:
+        ref = (src.crs, src.transform, src.shape)
+    for p in baseline_paths:
+        with rasterio.open(p) as src:
+            if (src.crs, src.transform, src.shape) != ref:
+                raise ValueError(
+                    f"{Path(p).name} is not on the same grid as {Path(raster_path).name}; "
+                    "crop the current raster with crop_to_reference_grid first."
+                )
+
+
 def compute_rainfall_anomaly(
     gdf: gpd.GeoDataFrame,
     raster_path: Path,
@@ -42,6 +56,7 @@ def compute_rainfall_anomaly(
     Here each county is compared with the same calendar month over the baseline years.
     """
     cols = config["columns"]
+    _check_same_grid(raster_path, baseline_paths)
 
     print("  Computing zonal statistics for current rainfall...")
     current = zonal(gdf, raster_path, ["mean", "max", "std"], config)

@@ -4,6 +4,7 @@ Uses Cloud-Optimized GeoTIFFs — no HDF4, no NASA auth required.
 MOD13A1 = 500 m, 16-day composite. Monthly NDVI is computed as the
 mean of all 16-day composites that fall within the target month.
 """
+import calendar
 import numpy as np
 import rasterio
 from rasterio.merge import merge as rio_merge
@@ -15,12 +16,16 @@ import pystac_client
 import planetary_computer
 
 from src.ingestion.checksum import save_checksum, verify_checksum
+from src.ingestion.coverage import archive, covers_bbox
 
 _PC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 _COLLECTION = "modis-13A1-061"
 _NDVI_ASSET = "500m_16_days_NDVI"
 _SCALE = 0.0001
 _FILL = -28672
+# MOD13A1 NDVI valid range (scaled x 10000); -3000 is the product's own fill value and
+# leaked into an earlier baseline as NDVI = -0.3 over lakes.
+_VALID_MIN, _VALID_MAX = -2000, 10000
 _NODATA = -9999.0
 
 
@@ -37,7 +42,7 @@ def _month_ndvi_array(year: int, month: int, bbox: list, cat) -> tuple:
     items = cat.search(
         collections=[_COLLECTION],
         bbox=bbox,
-        datetime=f"{year}-{month:02d}-01/{year}-{month:02d}-31",
+        datetime=f"{year}-{month:02d}-01/{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}",
     ).item_collection()
 
     if not items:
@@ -74,7 +79,8 @@ def _month_ndvi_array(year: int, month: int, bbox: list, cat) -> tuple:
             ref_crs, ref_transform = crs, transform
             ref_h, ref_w = raw.shape
 
-        ndvi = np.where(raw == _FILL, np.nan, raw.astype(np.float32) * _SCALE)
+        valid = (raw != _FILL) & (raw >= _VALID_MIN) & (raw <= _VALID_MAX)
+        ndvi = np.where(valid, raw.astype(np.float32) * _SCALE, np.nan)
         composite_arrays.append(ndvi)
 
     mean = np.nanmean(np.stack(composite_arrays), axis=0)
@@ -82,7 +88,8 @@ def _month_ndvi_array(year: int, month: int, bbox: list, cat) -> tuple:
     return mean, ref_crs, ref_transform, ref_h, ref_w
 
 
-def _save_geotiff(array: np.ndarray, src_crs, src_transform, h: int, w: int, output_path: Path) -> None:
+def _save_geotiff(array: np.ndarray, src_crs, src_transform, h: int, w: int, output_path: Path,
+                  tags: dict = None) -> None:
     """Reproject to EPSG:4326 and write GeoTIFF atomically."""
     dst_crs = "EPSG:4326"
     bounds = array_bounds(h, w, src_transform)
@@ -107,6 +114,8 @@ def _save_geotiff(array: np.ndarray, src_crs, src_transform, h: int, w: int, out
             "count": 1, "nodata": _NODATA, "compress": "lzw",
         }) as dst:
             dst.write(reprojected, 1)
+            if tags:
+                dst.update_tags(**{k: str(v) for k, v in tags.items()})
         tmp_path.replace(output_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -126,6 +135,17 @@ def ingest_ndvi(config: dict) -> tuple:
     year = config["ingestion"]["year"]
     month = config["ingestion"]["month"]
     baseline_years = config["ingestion"]["ndvi_baseline_years"]
+
+    # Rebuild files cut to an older, smaller AOI box, and files written before the
+    # valid-range mask existed (no PRODUCT tag): those can carry MODIS fill as NDVI -0.3.
+    for p in (current_path, baseline_path):
+        if p.exists() and verify_checksum(p, checksum_dir):
+            with rasterio.open(p) as src:
+                untagged = "PRODUCT" not in src.tags()
+            if not covers_bbox(p, bbox):
+                archive(p, checksum_dir, f"does not cover kenya_bbox {bbox}")
+            elif untagged:
+                archive(p, checksum_dir, "built before MODIS valid-range masking")
 
     if (
         current_path.exists() and verify_checksum(current_path, checksum_dir)
@@ -152,7 +172,10 @@ def ingest_ndvi(config: dict) -> tuple:
             actual_year = year - 1
             print(f"  [warn] {year}-{month:02d} not yet on Planetary Computer; using {actual_year}-{month:02d} as proxy.")
             arr, crs, transform, h, w = _month_ndvi_array(actual_year, month, bbox, cat)
-        _save_geotiff(arr, crs, transform, h, w, current_path)
+        _save_geotiff(arr, crs, transform, h, w, current_path, tags={
+            "NDVI_SOURCE_YEAR": actual_year, "NDVI_MONTH": month,
+            "NDVI_PROXY": actual_year != year, "PRODUCT": _COLLECTION,
+        })
         save_checksum(current_path, checksum_dir)
         print(f"  [OK] Current NDVI saved: {current_path.name} (source year: {actual_year})")
 
@@ -177,7 +200,10 @@ def ingest_ndvi(config: dict) -> tuple:
 
         baseline = np.nanmean(np.stack(year_arrays), axis=0)
         baseline = np.where(np.isnan(baseline), _NODATA, baseline).astype(np.float32)
-        _save_geotiff(baseline, ref_crs, ref_transform, ref_h, ref_w, baseline_path)
+        _save_geotiff(baseline, ref_crs, ref_transform, ref_h, ref_w, baseline_path, tags={
+            "NDVI_BASELINE_YEARS": ",".join(str(y) for y in baseline_years),
+            "NDVI_MONTH": month, "PRODUCT": _COLLECTION,
+        })
         save_checksum(baseline_path, checksum_dir)
         print(f"  [OK] Baseline NDVI saved: {baseline_path.name} (n={len(year_arrays)} years)")
 

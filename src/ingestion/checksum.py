@@ -26,3 +26,29 @@ def verify_checksum(file_path: Path, checksum_dir: Path) -> bool:
         return False
     stored = json.loads(record_path.read_text())["sha256"]
     return stored == compute_sha256(file_path)
+
+
+class ChecksumMismatchError(RuntimeError):
+    """A file no longer matches the checksum recorded when it was first ingested."""
+
+
+def has_checksum(file_path: Path, checksum_dir: Path) -> bool:
+    return (checksum_dir / f"{file_path.stem}.json").exists()
+
+
+def register_or_verify(file_path: Path, checksum_dir: Path) -> None:
+    """
+    Record a checksum for a file seen for the first time; otherwise require a match.
+
+    Re-recording on mismatch (the old behaviour) accepted truncated downloads and silently
+    swapped inputs, which is the failure the checksums exist to catch.
+    """
+    if not has_checksum(file_path, checksum_dir):
+        save_checksum(file_path, checksum_dir)
+        return
+    if not verify_checksum(file_path, checksum_dir):
+        raise ChecksumMismatchError(
+            f"{file_path} does not match {checksum_dir / (file_path.stem + '.json')}. "
+            "Delete the file to re-download it, or delete the checksum record if the "
+            "change is intended."
+        )

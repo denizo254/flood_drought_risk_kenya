@@ -66,7 +66,7 @@ pip install -r requirements.txt
 #      ndvi_current.tif            (MODIS MOD13A1 monthly mean of 16-day composites)
 #      ndvi_baseline.tif           (MODIS same-month mean, 2019–2023)
 #      population_density.tif      (WorldPop 100 m)
-#      srtm_dem.tif                (SRTM 30 m elevation)
+#      srtm_dem.tif                (NASADEM 90 m elevation; auto-downloaded, no account)
 
 # 4. Run the full pipeline
 python pipeline.py
@@ -91,7 +91,7 @@ The pipeline runs six sequential stages:
 | Stage | Module | Description |
 |-------|--------|-------------|
 | 1 | `src/ingestion/` | Download & verify source data (with checksum guard) |
-| 2 | `src/preprocessing/clip_raster.py` | Clip Africa-wide CHIRPS raster to Kenya extent |
+| 2 | `src/preprocessing/harmonize.py` | Crop the current CHIRPS month to the exact 1991–2020 baseline grid; NDVI deviation is computed pixel-wise on a common grid |
 | 3 | *(internal)* | Load county GeoDataFrame, enforce CRS |
 | 4 | `src/indicators/` | SPI, NDVI deviation, population exposure, terrain |
 | 5 | `src/indicators/risk_index.py` | Flood and drought hazard scores, classes, priority |
@@ -163,7 +163,7 @@ All saturation points, weights and class bounds are in `config.yaml` under `haza
 
 ### Nodata handling
 
-Each source uses its own nodata sentinel (WorldPop −99999, MODIS −9999, SRTM 0; CHIRPS declares
+Each source uses its own nodata sentinel (WorldPop −99999, MODIS −9999, NASADEM −32768; CHIRPS declares
 none but stores −9999). Zonal statistics read each raster's declared value. A single config
 value of −9999 previously let WorldPop's −99999 pixels into the county means, which set Homa Bay
 (Lake Victoria pixels) to 0 and compressed the other 46 counties into 0.88–1.0.
@@ -186,7 +186,7 @@ value of −9999 previously let WorldPop's −99999 pixels into the county means
 | MODIS NDVI (MOD13A1, monthly mean of 16-day composites) | 500 m | NASA LP DAAC via Microsoft Planetary Computer |
 | County population (exposure) | County | KNBS 2019 Census, Vol. I |
 | Population (people per pixel, 2020, comparison only) | ~100 m | WorldPop |
-| SRTM DEM | 30 m | OpenTopography |
+| NASADEM (reprocessed SRTM) | 90 m (3 arc-sec) | Microsoft Planetary Computer (OpenTopography SRTMGL3 optional) |
 | County Boundaries | Vector (ADM1) | geoBoundaries |
 
 ---
