@@ -1,7 +1,7 @@
-import numpy as np
 import geopandas as gpd
-import rasterstats
 from pathlib import Path
+
+from src.indicators._zonal import zonal
 
 
 def compute_ndvi_deviation(
@@ -15,7 +15,6 @@ def compute_ndvi_deviation(
     Negative values indicate vegetation stress (drought signal).
     Falls back to placeholder zeros when rasters are absent.
     """
-    zs_cfg = config["zonal_stats"]
     col = config["columns"]["ndvi_deviation"]
 
     if not ndvi_path.exists() or not baseline_path.exists():
@@ -25,16 +24,10 @@ def compute_ndvi_deviation(
         gdf[col] = 0.0
         return gdf
 
-    current_stats = rasterstats.zonal_stats(
-        gdf, str(ndvi_path), stats=["mean"], nodata=zs_cfg["nodata"], all_touched=True
-    )
-    baseline_stats = rasterstats.zonal_stats(
-        gdf, str(baseline_path), stats=["mean"], nodata=zs_cfg["nodata"], all_touched=True
-    )
+    current = zonal(gdf, ndvi_path, ["mean"], config)["mean"]
+    baseline = zonal(gdf, baseline_path, ["mean"], config)["mean"]
 
     gdf = gdf.copy()
-    current = np.array([s["mean"] if s["mean"] is not None else 0.0 for s in current_stats])
-    baseline = np.array([s["mean"] if s["mean"] is not None else 0.0 for s in baseline_stats])
     gdf[col] = current - baseline
 
     print(f"  [OK] NDVI deviation computed for {len(gdf)} counties.")

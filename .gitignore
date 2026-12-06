@@ -78,3 +78,7 @@ desktop.ini
 
 # Logs
 *.log
+
+# Local agent settings and DVC remote cache
+.claude/settings.local.json
+dvc-remote/

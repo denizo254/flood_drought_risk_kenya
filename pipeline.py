@@ -9,6 +9,7 @@ import geopandas as gpd
 from pathlib import Path
 
 from src.ingestion.download_rainfall import ingest_rainfall
+from src.ingestion.download_rainfall_baseline import ingest_rainfall_baseline
 from src.ingestion.download_boundaries import ingest_boundaries
 from src.ingestion.download_population import ingest_population
 from src.ingestion.download_dem import ingest_dem
@@ -18,7 +19,7 @@ from src.indicators.rainfall_anomaly import compute_rainfall_anomaly
 from src.indicators.ndvi_deviation import compute_ndvi_deviation
 from src.indicators.population_density import compute_population_exposure
 from src.indicators.slope import compute_slope_susceptibility
-from src.indicators.risk_index import compute_composite_risk_index
+from src.indicators.risk_index import compute_hazard_indices
 from src.visualization.risk_map import plot_risk_map, plot_county_ranking
 
 
@@ -46,6 +47,7 @@ def run_pipeline(config: dict) -> gpd.GeoDataFrame:
     print("\n[1/6] Ingesting data...")
     counties_path = ingest_boundaries(config)
     rainfall_raw_path = ingest_rainfall(config)
+    baseline_paths = ingest_rainfall_baseline(config)
     ingest_population(config)
     _try_ingest(ingest_dem, config, "DEM (set OPENTOPO_API_KEY to enable)")
     _try_ingest(ingest_ndvi, config, "NDVI (set EARTHDATA_USERNAME/PASSWORD to enable)")
@@ -72,19 +74,24 @@ def run_pipeline(config: dict) -> gpd.GeoDataFrame:
 
     # ── 4. Compute indicators ──────────────────────────────────────────────────
     print("\n[4/6] Computing indicators...")
-    gdf = compute_rainfall_anomaly(gdf, clipped_path, config)
+    gdf = compute_rainfall_anomaly(gdf, clipped_path, baseline_paths, config)
     gdf = compute_ndvi_deviation(
         gdf,
         raw_dir / config["data"]["ndvi_file"],
         raw_dir / config["data"]["ndvi_baseline_file"],
         config,
     )
-    gdf = compute_population_exposure(gdf, raw_dir / config["data"]["population_file"], config)
+    gdf = compute_population_exposure(
+        gdf,
+        raw_dir / config["data"]["population_file"],
+        Path(config["data"]["census_file"]),
+        config,
+    )
     gdf = compute_slope_susceptibility(gdf, raw_dir / config["data"]["dem_file"], config)
 
-    # ── 5. Composite Risk Index ────────────────────────────────────────────────
-    print("\n[5/6] Computing Composite Risk Index...")
-    gdf = compute_composite_risk_index(gdf, config)
+    # ── 5. Hazard indices ──────────────────────────────────────────────────────
+    print("\n[5/6] Computing flood and drought hazard indices...")
+    gdf = compute_hazard_indices(gdf, config)
 
     # ── 6. Export ──────────────────────────────────────────────────────────────
     print("\n[6/6] Exporting results & generating maps...")
@@ -92,15 +99,24 @@ def run_pipeline(config: dict) -> gpd.GeoDataFrame:
     report_cols = [
         cols["county_name"],
         cols["avg_rainfall"],
-        cols["rainfall_zscore"],
+        cols["clim_rainfall"],
+        cols["pct_of_normal"],
+        cols["spi"],
         cols["ndvi_deviation"],
+        cols["population"],
+        "population_worldpop",
         cols["pop_density"],
+        cols["exposure"],
         cols["slope"],
-        cols["risk_index"],
-        cols["risk_category"],
+        cols["flood_hazard"],
+        cols["flood_class"],
+        cols["drought_hazard"],
+        cols["drought_class"],
+        cols["dominant_hazard"],
+        cols["priority"],
     ]
     report_path = reports_dir / config["data"]["risk_report"]
-    gdf[report_cols].to_csv(report_path, index=False)
+    gdf[report_cols].sort_values(cols["priority"], ascending=False).to_csv(report_path, index=False)
     print(f"  [OK] Report saved: {report_path}")
 
     plot_risk_map(gdf, config)
@@ -114,9 +130,10 @@ def _print_summary(gdf: gpd.GeoDataFrame, config: dict) -> None:
     print("\n" + "=" * 55)
     print("  PIPELINE COMPLETE")
     print("=" * 55)
-    print(f"\nTop 5 highest-risk counties:\n")
-    top5 = gdf.nlargest(5, cols["risk_index"])[
-        [cols["county_name"], cols["risk_index"], cols["risk_category"]]
+    print(f"\nTop 5 priority counties:\n")
+    top5 = gdf.nlargest(5, cols["priority"])[
+        [cols["county_name"], cols["spi"], cols["dominant_hazard"],
+         cols["flood_class"], cols["drought_class"], cols["priority"]]
     ]
     print(top5.to_string(index=False))
     print()

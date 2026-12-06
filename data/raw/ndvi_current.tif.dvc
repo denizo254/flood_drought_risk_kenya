@@ -1,5 +1,5 @@
 outs:
-- md5: a0c975f8101d2ad5f6e5e620b92d6401
-  size: 70045313
+- md5: 64be9c68196957cf02fa78e940ae21e3
+  size: 18910100
   hash: md5
   path: ndvi_current.tif

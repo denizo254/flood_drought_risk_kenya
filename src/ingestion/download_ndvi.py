@@ -7,7 +7,7 @@ mean of all 16-day composites that fall within the target month.
 import numpy as np
 import rasterio
 from rasterio.merge import merge as rio_merge
-from rasterio.warp import calculate_default_transform, reproject, Resampling
+from rasterio.warp import calculate_default_transform, reproject, Resampling, transform_bounds
 from rasterio.transform import array_bounds
 from collections import defaultdict
 from pathlib import Path
@@ -50,19 +50,22 @@ def _month_ndvi_array(year: int, month: int, bbox: list, cat) -> tuple:
         by_date[dt.strftime("%Y-%m-%d")].append(item)
 
     composite_arrays, ref_crs, ref_transform, ref_h, ref_w = [], None, None, None, None
+    grid_bounds = None
 
     for date, date_items in by_date.items():
         signed = [planetary_computer.sign(it) for it in date_items]
         srcs = [rasterio.open(it.assets[_NDVI_ASSET].href) for it in signed]
         try:
-            if len(srcs) > 1:
-                mosaic, transform = rio_merge(srcs)
-                raw = mosaic[0]
-                crs = srcs[0].crs
-            else:
-                raw = srcs[0].read(1)
-                transform = srcs[0].transform
-                crs = srcs[0].crs
+            # Mosaic every date onto the same AOI grid. Composite dates do not always
+            # carry the same set of MODIS tiles, so per-date native extents differ in
+            # shape and cannot be stacked (seen for Dec 2025).
+            crs = srcs[0].crs
+            if grid_bounds is None:
+                grid_bounds = transform_bounds("EPSG:4326", crs, *bbox)
+            mosaic, transform = rio_merge(
+                srcs, bounds=grid_bounds, res=srcs[0].res, nodata=_FILL
+            )
+            raw = mosaic[0]
         finally:
             for s in srcs:
                 s.close()

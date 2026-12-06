@@ -2,60 +2,58 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 
-
-def _minmax_normalize(series: pd.Series) -> pd.Series:
-    s_min, s_max = series.min(), series.max()
-    if s_max == s_min:
-        return pd.Series(np.zeros(len(series)), index=series.index, dtype=float)
-    return (series - s_min) / (s_max - s_min)
+CLASS_LABELS = ["Normal", "Watch", "Warning", "Alert"]
 
 
-def compute_composite_risk_index(gdf: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFrame:
+def _classify(score: pd.Series, classes: dict) -> pd.Series:
+    bins = [-np.inf, classes["watch"], classes["warning"], classes["alert"], np.inf]
+    return pd.cut(score, bins=bins, labels=CLASS_LABELS, right=False)
+
+
+def compute_hazard_indices(gdf: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFrame:
     """
-    Composite Risk Index (0–1):
+    Separate flood and drought hazard scores (0–1), alert classes, and a priority score.
 
-        Risk = w1 * norm(Rainfall_Z)
-             + w2 * norm(-NDVI_Dev)   ← inverted: negative deviation = drought = high risk
-             + w3 * PopDensity_norm
-             + w4 * Slope_norm
+        flood   = clip( SPI / s, 0, 1)      (0 if monthly rain < flood_min_rain_mm)
+        drought = w_r · clip(-SPI / s, 0, 1) + w_v · clip(-NDVI_dev / n, 0, 1)
 
-    All components normalised to [0, 1] via min-max before weighting.
-    Weights are read from config['risk_weights'] and must sum to 1.0.
+    s and n are fixed saturation points from config, not the observed min/max, so a
+    normal month yields no alerts. Population exposure does not change a county's
+    hazard class; it only orders counties within the same class:
+
+        priority = max(flood, drought) · (floor + (1 − floor) · exposure)
     """
     cols = config["columns"]
-    w = config["risk_weights"]
-    thresholds = config["risk_categories"]
+    hz = config["hazard"]
+    w = hz["drought_weights"]
+    if abs(w["rainfall"] + w["vegetation"] - 1.0) > 1e-6:
+        raise ValueError("hazard.drought_weights must sum to 1.0")
+
     gdf = gdf.copy()
+    spi = gdf[cols["spi"]].fillna(0)
+    ndvi = gdf[cols["ndvi_deviation"]].fillna(0)
+    s, n = hz["spi_saturation"], hz["ndvi_saturation"]
 
-    # Validate weights
-    total_weight = sum(w.values())
-    if abs(total_weight - 1.0) > 1e-6:
-        raise ValueError(f"risk_weights must sum to 1.0, got {total_weight:.4f}")
+    # In a dry month, a small total can still be a large SPI (Turkana: 42 mm = SPI 1.2 in
+    # Dec 2025). That is unusual rain, not flood hazard, so require a minimum amount.
+    enough_rain = gdf[cols["avg_rainfall"]].fillna(0) >= hz["flood_min_rain_mm"]
+    flood = (spi / s).clip(0, 1).where(enough_rain, 0.0)
+    drought = w["rainfall"] * (-spi / s).clip(0, 1) + w["vegetation"] * (-ndvi / n).clip(0, 1)
 
-    rain_norm = _minmax_normalize(gdf[cols["rainfall_zscore"]].fillna(0))
-    ndvi_norm = _minmax_normalize(-gdf[cols["ndvi_deviation"]].fillna(0))
-    pop_norm = gdf[cols["pop_density"]].fillna(0).clip(0, 1)
-    slope_norm = gdf[cols["slope"]].fillna(0).clip(0, 1)
+    gdf[cols["flood_hazard"]] = flood
+    gdf[cols["drought_hazard"]] = drought
+    gdf[cols["flood_class"]] = _classify(flood, hz["classes"])
+    gdf[cols["drought_class"]] = _classify(drought, hz["classes"])
 
-    gdf[cols["risk_index"]] = (
-        w["rainfall_zscore"] * rain_norm
-        + w["ndvi_deviation"] * ndvi_norm
-        + w["pop_density"] * pop_norm
-        + w["slope"] * slope_norm
+    top = np.maximum(flood, drought)
+    gdf[cols["dominant_hazard"]] = np.where(
+        top < hz["classes"]["watch"], "None", np.where(flood >= drought, "Flood", "Drought")
     )
+    floor = hz["exposure_floor"]
+    gdf[cols["priority"]] = top * (floor + (1 - floor) * gdf[cols["exposure"]].fillna(0))
 
-    risk = gdf[cols["risk_index"]]
-    gdf[cols["risk_category"]] = pd.cut(
-        risk,
-        bins=[-0.001, thresholds["medium"], thresholds["high"], 1.001],
-        labels=["Low", "Medium", "High"],
-    )
-
-    n_high = (gdf[cols["risk_category"]] == "High").sum()
-    n_med = (gdf[cols["risk_category"]] == "Medium").sum()
-    n_low = (gdf[cols["risk_category"]] == "Low").sum()
-
-    print(f"  [OK] Composite Risk Index computed for {len(gdf)} counties.")
-    print(f"    Score range : [{risk.min():.3f}, {risk.max():.3f}]  mean={risk.mean():.3f}")
-    print(f"    Categories  : High={n_high}  Medium={n_med}  Low={n_low}")
+    print(f"  [OK] Hazard indices computed for {len(gdf)} counties.")
+    for label, col in (("Flood", cols["flood_class"]), ("Drought", cols["drought_class"])):
+        counts = gdf[col].value_counts().reindex(CLASS_LABELS, fill_value=0)
+        print(f"    {label:<8}: " + "  ".join(f"{k}={v}" for k, v in counts.items()))
     return gdf

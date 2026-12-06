@@ -1,4 +1,4 @@
-"""Kenya Flood-Drought Risk Index — interactive Streamlit dashboard."""
+"""Kenya Flood and Drought Hazard Monitor — interactive Streamlit dashboard."""
 import json
 from pathlib import Path
 
@@ -10,13 +10,23 @@ import streamlit as st
 ROOT = Path(__file__).parent
 
 st.set_page_config(
-    page_title="Kenya Flood-Drought Risk Dashboard",
+    page_title="Kenya Flood & Drought Hazard Monitor",
     page_icon="🗺️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-RISK_COLORS = {"High": "#d73027", "Medium": "#f9a825", "Low": "#388e3c"}
+CLASS_ORDER = ["Normal", "Watch", "Warning", "Alert"]
+FLOOD_COLORS = dict(zip(CLASS_ORDER, ["#E8EEF4", "#9ECAE1", "#3182BD", "#08306B"]))
+DROUGHT_COLORS = dict(zip(CLASS_ORDER, ["#F4F0E8", "#FDD49E", "#FC8D59", "#B30000"]))
+HAZARD_COLORS = {"Flood": "#3182BD", "Drought": "#FC8D59", "None": "#BBBBBB"}
+
+MAP_LAYERS = {
+    "Priority score": ("priority_score", "YlOrRd", (0, 1)),
+    "Drought hazard": ("drought_hazard", "OrRd", (0, 1)),
+    "Flood hazard": ("flood_hazard", "Blues", (0, 1)),
+    "Rainfall SPI": ("spi_1", "BrBG", (-2.5, 2.5)),
+}
 
 
 def _simplify(coords, p=3):
@@ -37,14 +47,17 @@ def load_data():
     return df, geojson
 
 
-def _minmax(series, val):
-    mn, mx = series.min(), series.max()
-    return float((val - mn) / (mx - mn)) if mx > mn else 0.0
-
-
-def _norm_col(series):
-    mn, mx = series.min(), series.max()
-    return (series - mn) / (mx - mn) if mx > mn else series * 0.0
+def _spi_label(spi):
+    """WMO SPI wording (WMO-No. 1090)."""
+    if pd.isna(spi):
+        return "No data"
+    for bound, label in ((2, "Extremely wet"), (1.5, "Very wet"), (1, "Moderately wet")):
+        if spi >= bound:
+            return label
+    for bound, label in ((-2, "Extremely dry"), (-1.5, "Severely dry"), (-1, "Moderately dry")):
+        if spi <= bound:
+            return label
+    return "Near normal"
 
 
 # ── Load ──────────────────────────────────────────────────────────────────────
@@ -52,31 +65,37 @@ df, geojson = load_data()
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.title("Kenya Risk Dashboard")
-    st.caption("Flood & Drought Risk Index\nDecember 2025 analysis")
+    st.title("Hazard Monitor")
+    st.caption("Kenya county flood & drought hazard\nDecember 2025 vs 1991–2020 normal")
     st.divider()
 
-    all_cats = sorted(df["risk_category"].dropna().unique())
-    selected_cats = st.multiselect("Risk categories", all_cats, default=all_cats)
+    layer = st.radio("Map layer", list(MAP_LAYERS))
+    hazards = ["Drought", "Flood", "None"]
+    selected_hazards = st.multiselect("Dominant hazard", hazards, default=hazards)
     st.divider()
     selected_county = st.selectbox("County spotlight", sorted(df["shapeName"]))
 
-filtered = df[df["risk_category"].isin(selected_cats)]
+filtered = df[df["dominant_hazard"].isin(selected_hazards)]
 
 # ── Header ────────────────────────────────────────────────────────────────────
-st.title("Kenya Flood-Drought Risk Index Dashboard")
+st.title("Kenya Flood & Drought Hazard Monitor")
 st.caption(
-    "Sources: CHIRPS v2.0 · MODIS MOD13A1 500 m · WorldPop 2020 · SRTM 90 m  |  "
-    "Weights: rainfall 40 % · NDVI 30 % · population 20 % · slope 10 %"
+    "Sources: CHIRPS v2.0 (SPI-1 against 1991–2020) · MODIS MOD13A3 NDVI · WorldPop 2020 · "
+    "SRTM  |  Flood and drought are scored separately on fixed thresholds; "
+    "population only orders counties within a class."
 )
 
 # ── KPI row ───────────────────────────────────────────────────────────────────
+def _at_least(col, cls):
+    return int(df[col].isin(CLASS_ORDER[CLASS_ORDER.index(cls):]).sum())
+
+
 k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Total Counties", len(df))
-k2.metric("High Risk", int((df["risk_category"] == "High").sum()))
-k3.metric("Medium Risk", int((df["risk_category"] == "Medium").sum()))
-k4.metric("Max Risk Index", f"{df['composite_risk_index'].max():.3f}")
-k5.metric("Mean Risk Index", f"{df['composite_risk_index'].mean():.3f}")
+k1.metric("Counties", len(df))
+k2.metric("Drought Warning+", _at_least("drought_class", "Warning"))
+k3.metric("Drought Watch+", _at_least("drought_class", "Watch"))
+k4.metric("Flood Warning+", _at_least("flood_class", "Warning"))
+k5.metric("Flood Watch+", _at_least("flood_class", "Watch"))
 
 st.divider()
 
@@ -84,52 +103,61 @@ st.divider()
 map_col, rank_col = st.columns([3, 2])
 
 with map_col:
-    map_df = filtered.copy()
+    color_col, scale, rng = MAP_LAYERS[layer]
     fig_map = px.choropleth_mapbox(
-        map_df,
+        filtered,
         geojson=geojson,
         featureidkey="id",
         locations="shapeName",
-        color="composite_risk_index",
+        color=color_col,
         hover_name="shapeName",
         hover_data={
-            "composite_risk_index": ":.3f",
-            "risk_category": True,
-            "rainfall_zscore": ":.2f",
+            "spi_1": ":.2f",
+            "rainfall_pct_of_normal": ":.0f",
+            "drought_class": True,
+            "flood_class": True,
             "ndvi_deviation": ":.3f",
-            "pop_density_norm": ":.3f",
+            "population_total": ":,.0f",
         },
-        color_continuous_scale="RdYlGn_r",
-        range_color=(df["composite_risk_index"].min(), df["composite_risk_index"].max()),
+        color_continuous_scale=scale,
+        range_color=rng,
         mapbox_style="carto-positron",
         zoom=5,
         center={"lat": 0.4, "lon": 37.9},
         opacity=0.75,
         height=520,
-        title="Composite Risk Index by County",
-        labels={"composite_risk_index": "Risk Index"},
+        title=f"{layer} by County",
+        labels={
+            color_col: layer,
+            "spi_1": "SPI",
+            "rainfall_pct_of_normal": "% of normal rain",
+            "drought_class": "Drought",
+            "flood_class": "Flood",
+            "ndvi_deviation": "NDVI deviation",
+            "population_total": "Population",
+        },
     )
     fig_map.update_layout(
         margin={"r": 0, "t": 40, "l": 0, "b": 0},
-        coloraxis_colorbar=dict(title="Risk Index", thickness=14, len=0.8),
+        coloraxis_colorbar=dict(title=layer, thickness=14, len=0.8),
     )
     st.plotly_chart(fig_map, use_container_width=True)
 
 with rank_col:
     top_n = st.slider("Show top N counties", min_value=5, max_value=20, value=10)
-    top = df.nlargest(top_n, "composite_risk_index")
+    top = filtered.nlargest(top_n, "priority_score")
 
     fig_bar = go.Figure(go.Bar(
-        x=top["composite_risk_index"],
+        x=top["priority_score"],
         y=top["shapeName"],
         orientation="h",
-        marker_color=[RISK_COLORS.get(c, "#999") for c in top["risk_category"]],
-        text=[f"{v:.3f}" for v in top["composite_risk_index"]],
+        marker_color=[HAZARD_COLORS.get(h, "#999") for h in top["dominant_hazard"]],
+        text=[f"{v:.2f}" for v in top["priority_score"]],
         textposition="outside",
     ))
     fig_bar.update_layout(
-        title=f"Top {top_n} Highest-Risk Counties",
-        xaxis=dict(title="Composite Risk Index", range=[0, 1.08]),
+        title=f"Top {top_n} Priority Counties (orange = drought, blue = flood)",
+        xaxis=dict(title="Priority score", range=[0, 1.08]),
         yaxis=dict(autorange="reversed"),
         height=520,
         margin={"r": 60, "t": 40, "l": 10, "b": 40},
@@ -142,61 +170,55 @@ st.divider()
 st.subheader(f"County Spotlight: {selected_county}")
 
 row = df[df["shapeName"] == selected_county].iloc[0]
-cat_color = RISK_COLORS.get(str(row["risk_category"]), "#999")
+rank = int(df["priority_score"].rank(ascending=False, method="min")[df["shapeName"] == selected_county].iloc[0])
 
-# rank among all counties
-rank = int(df["composite_risk_index"].rank(ascending=False)[df["shapeName"] == selected_county].iloc[0])
 m1, m2, m3, m4, m5 = st.columns(5)
-m1.metric("Risk Index", f"{row['composite_risk_index']:.3f}", f"Rank {rank} / {len(df)}")
-m2.metric("Category", row["risk_category"])
-m3.metric("Rainfall Z-score", f"{row['rainfall_zscore']:.2f}")
-m4.metric("NDVI Deviation", f"{row['ndvi_deviation']:.3f}")
-m5.metric("Population (norm)", f"{row['pop_density_norm']:.3f}")
+m1.metric("Rainfall", f"{row['avg_rainfall_mm']:.0f} mm",
+          f"{row['rainfall_pct_of_normal'] - 100:+.0f}% vs normal")
+m2.metric("SPI-1", f"{row['spi_1']:.2f}", _spi_label(row["spi_1"]), delta_color="off")
+m3.metric("Drought class", row["drought_class"])
+m4.metric("Flood class", row["flood_class"])
+m5.metric("Priority", f"{row['priority_score']:.2f}", f"Rank {rank} / {len(df)}", delta_color="off")
 
-radar_col, scatter_col = st.columns(2)
+bar_col, scatter_col = st.columns(2)
 
-with radar_col:
-    r_vals = [
-        _minmax(df["rainfall_zscore"], row["rainfall_zscore"]),
-        1.0 - _minmax(df["ndvi_deviation"], row["ndvi_deviation"]),  # invert: lower = more drought
-        float(row["pop_density_norm"]),
-        float(row["slope_norm"]),
-    ]
-    r_labels = ["Rainfall Anomaly", "NDVI Drought Signal", "Population Exposure", "Terrain Slope"]
-
-    fig_radar = go.Figure(go.Scatterpolar(
-        r=r_vals + [r_vals[0]],
-        theta=r_labels + [r_labels[0]],
-        fill="toself",
-        name=selected_county,
-        line_color=cat_color,
+with bar_col:
+    fig_cmp = go.Figure(go.Bar(
+        x=["Normal (1991–2020)", "December 2025"],
+        y=[row["clim_mean_rainfall_mm"], row["avg_rainfall_mm"]],
+        marker_color=["#BBBBBB", HAZARD_COLORS.get(row["dominant_hazard"], "#999")],
+        text=[f"{row['clim_mean_rainfall_mm']:.0f} mm", f"{row['avg_rainfall_mm']:.0f} mm"],
+        textposition="outside",
     ))
-    fig_radar.update_layout(
-        polar=dict(radialaxis=dict(visible=True, range=[0, 1])),
-        title=f"Risk Profile — {selected_county}",
+    fig_cmp.update_layout(
+        title=f"December rainfall vs normal — {selected_county}",
+        yaxis_title="County mean rainfall (mm)",
         height=400,
         margin={"t": 60, "b": 20},
     )
-    st.plotly_chart(fig_radar, use_container_width=True)
+    st.plotly_chart(fig_cmp, use_container_width=True)
 
 with scatter_col:
     fig_scatter = px.scatter(
         df,
-        x="rainfall_zscore",
+        x="spi_1",
         y="ndvi_deviation",
-        color="risk_category",
-        size="composite_risk_index",
-        size_max=20,
+        color="dominant_hazard",
+        size="population_total",
+        size_max=24,
         hover_name="shapeName",
-        color_discrete_map=RISK_COLORS,
-        title="Rainfall Anomaly vs NDVI Deviation",
-        labels={"rainfall_zscore": "Rainfall Z-score (higher = more flood risk)",
-                "ndvi_deviation": "NDVI Deviation (lower = more drought stress)"},
+        color_discrete_map=HAZARD_COLORS,
+        title="Rainfall anomaly vs vegetation anomaly",
+        labels={"spi_1": "SPI-1 (left = drier than normal)",
+                "ndvi_deviation": "NDVI deviation (lower = vegetation stress)",
+                "dominant_hazard": "Dominant hazard"},
         height=400,
     )
+    fig_scatter.add_vline(x=0, line_dash="dot", line_color="grey")
+    fig_scatter.add_hline(y=0, line_dash="dot", line_color="grey")
     sel = df[df["shapeName"] == selected_county]
     fig_scatter.add_trace(go.Scatter(
-        x=sel["rainfall_zscore"],
+        x=sel["spi_1"],
         y=sel["ndvi_deviation"],
         mode="markers+text",
         marker=dict(size=16, color="black", symbol="star"),
@@ -206,29 +228,27 @@ with scatter_col:
     ))
     st.plotly_chart(fig_scatter, use_container_width=True)
 
-# ── Indicator heatmap ──────────────────────────────────────────────────────────
+# ── Hazard heatmap ─────────────────────────────────────────────────────────────
 st.divider()
-st.subheader("All-County Indicator Heatmap")
-st.caption("Each indicator normalised 0–1 across all counties for comparison. "
-           "NDVI deviation is inverted so red always means higher risk.")
+st.subheader("All-County Hazard Heatmap")
+st.caption("Scores are on fixed 0–1 scales (not rescaled to this month), "
+           "so a pale row means genuinely near-normal conditions.")
 
-heat_base = df.set_index("shapeName").sort_values("composite_risk_index", ascending=False)
-
-heat_norm = pd.DataFrame({
-    "Rainfall Anomaly":      _norm_col(heat_base["rainfall_zscore"]),
-    "NDVI Drought Signal":   1.0 - _norm_col(heat_base["ndvi_deviation"]),
-    "Population Exposure":   heat_base["pop_density_norm"],
-    "Terrain Slope":         heat_base["slope_norm"],
-    "Composite Risk Index":  _norm_col(heat_base["composite_risk_index"]),
+heat_base = df.set_index("shapeName").sort_values("priority_score", ascending=False)
+heat = pd.DataFrame({
+    "Drought hazard":      heat_base["drought_hazard"],
+    "Flood hazard":        heat_base["flood_hazard"],
+    "Population exposure": heat_base["exposure_norm"],
+    "Priority":            heat_base["priority_score"],
 })
 
 fig_heat = px.imshow(
-    heat_norm.T,
-    color_continuous_scale="RdYlGn_r",
+    heat.T,
+    color_continuous_scale="YlOrRd",
     zmin=0, zmax=1,
     aspect="auto",
     height=320,
-    labels=dict(x="County (sorted by risk)", y="Indicator", color="Normalised value"),
+    labels=dict(x="County (sorted by priority)", y="Indicator", color="Score"),
 )
 fig_heat.update_xaxes(tickfont_size=8, tickangle=45)
 fig_heat.update_layout(margin={"t": 20, "b": 80})
@@ -238,19 +258,24 @@ st.plotly_chart(fig_heat, use_container_width=True)
 st.divider()
 with st.expander("Full county data table", expanded=False):
     display = (
-        filtered[["shapeName", "composite_risk_index", "risk_category",
-                   "avg_rainfall_mm", "rainfall_zscore", "ndvi_deviation",
-                   "pop_density_norm", "slope_norm"]]
-        .sort_values("composite_risk_index", ascending=False)
+        filtered[["shapeName", "priority_score", "dominant_hazard", "drought_class",
+                  "flood_class", "avg_rainfall_mm", "clim_mean_rainfall_mm",
+                  "rainfall_pct_of_normal", "spi_1", "ndvi_deviation",
+                  "population_total", "pop_density_per_km2"]]
+        .sort_values("priority_score", ascending=False)
         .rename(columns={
-            "shapeName":             "County",
-            "composite_risk_index":  "Risk Index",
-            "risk_category":         "Category",
-            "avg_rainfall_mm":       "Avg Rainfall (mm)",
-            "rainfall_zscore":       "Rainfall Z-score",
-            "ndvi_deviation":        "NDVI Deviation",
-            "pop_density_norm":      "Pop. Density (norm)",
-            "slope_norm":            "Slope (norm)",
+            "shapeName":              "County",
+            "priority_score":         "Priority",
+            "dominant_hazard":        "Hazard",
+            "drought_class":          "Drought",
+            "flood_class":            "Flood",
+            "avg_rainfall_mm":        "Rainfall (mm)",
+            "clim_mean_rainfall_mm":  "Normal (mm)",
+            "rainfall_pct_of_normal": "% of normal",
+            "spi_1":                  "SPI-1",
+            "ndvi_deviation":         "NDVI deviation",
+            "population_total":       "Population",
+            "pop_density_per_km2":    "People / km²",
         })
         .reset_index(drop=True)
     )
@@ -259,9 +284,11 @@ with st.expander("Full county data table", expanded=False):
         use_container_width=True,
         hide_index=True,
         column_config={
-            "Risk Index": st.column_config.ProgressColumn(
-                "Risk Index", min_value=0, max_value=1, format="%.3f"
+            "Priority": st.column_config.ProgressColumn(
+                "Priority", min_value=0, max_value=1, format="%.2f"
             ),
-            "Category": st.column_config.TextColumn("Category"),
+            "% of normal": st.column_config.NumberColumn(format="%.0f%%"),
+            "Population": st.column_config.NumberColumn(format="%,d"),
+            "People / km²": st.column_config.NumberColumn(format="%.0f"),
         },
     )

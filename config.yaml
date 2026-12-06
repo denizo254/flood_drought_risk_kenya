@@ -1,8 +1,8 @@
 project:
   name: "Flood-Drought Risk Kenya"
-  version: "1.0.0"
+  version: "2.0.0"
   crs: "EPSG:4326"
-  author: "Laono Denis"
+  author: "Denis Lelaono"
 
 paths:
   raw_data: "data/raw"
@@ -11,6 +11,7 @@ paths:
   maps: "outputs/maps"
   reports: "outputs/reports"
   checksums: "data/checksums"
+  rainfall_baseline: "data/raw/chirps"
 
 data:
   counties_file: "kenya_counties.geojson"
@@ -22,29 +23,50 @@ data:
   population_file: "population_density.tif"
   dem_file: "srtm_dem.tif"
   risk_report: "county_risk_report.csv"
+  # Official county headcount for exposure (see data/reference/README.md)
+  census_file: "data/reference/knbs_2019_county_population.csv"
 
 columns:
   county_name: "shapeName"
   county_id: "shapeID"
   avg_rainfall: "avg_rainfall_mm"
-  rainfall_zscore: "rainfall_zscore"
+  clim_rainfall: "clim_mean_rainfall_mm"
+  pct_of_normal: "rainfall_pct_of_normal"
+  spi: "spi_1"
   ndvi_deviation: "ndvi_deviation"
-  pop_density: "pop_density_norm"
+  population: "population_total"
+  pop_density: "pop_density_per_km2"
+  exposure: "exposure_norm"
   slope: "slope_norm"
-  risk_index: "composite_risk_index"
-  risk_category: "risk_category"
+  flood_hazard: "flood_hazard"
+  drought_hazard: "drought_hazard"
+  flood_class: "flood_class"
+  drought_class: "drought_class"
+  dominant_hazard: "dominant_hazard"
+  priority: "priority_score"
 
-# Weights must sum to 1.0
-risk_weights:
-  rainfall_zscore: 0.40
-  ndvi_deviation: 0.30
-  pop_density: 0.20
-  slope: 0.10
-
-# Risk category upper bounds (index score 0–1)
-risk_categories:
-  high: 0.7
-  medium: 0.4
+# Flood and drought are scored separately: summing them lets a wet signal cancel a dry one.
+# Hazard scores are on an absolute 0-1 scale, not min-max across counties, so a normal month
+# produces no alerts and scores are comparable between months.
+hazard:
+  # SPI at this magnitude maps to a hazard score of 1.0 (WMO: |SPI| >= 2 is "extreme")
+  spi_saturation: 2.0
+  # NDVI deficit (current minus baseline) that maps to a vegetation-stress score of 1.0
+  ndvi_saturation: 0.10
+  # No flood hazard below this monthly county-mean total, however high the SPI
+  # (dry-season SPI turns small totals into large anomalies)
+  flood_min_rain_mm: 50
+  drought_weights:
+    rainfall: 0.6
+    vegetation: 0.4
+  # Class lower bounds on the 0-1 score; 0.5 / 0.75 correspond to SPI 1.0 / 1.5,
+  # the WMO "moderately" and "severely" wet/dry thresholds
+  classes:
+    watch: 0.25
+    warning: 0.50
+    alert: 0.75
+  # Priority = max(flood, drought) x (floor + (1 - floor) x exposure)
+  exposure_floor: 0.5
 
 zonal_stats:
   stats:
@@ -56,9 +78,12 @@ zonal_stats:
   nodata: -9999
 
 ingestion:
-  chirps_base_url: "https://data.chc.ucsb.edu/products/CHIRPS-2.0/africa_monthly/tifs"
+  # CHIRPS moved from /products/CHIRPS-2.0/ to /products/CHIRPS/v2.0/ (old path returns 404)
+  chirps_base_url: "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/africa_monthly/tifs"
   year: 2025
   month: 12
+  # Climatology for the SPI: same calendar month, WMO standard normal period
+  baseline_years: [1991, 2020]
   timeout_seconds: 120
   chunk_size: 8192
 

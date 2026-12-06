@@ -1,6 +1,6 @@
 # Flood–Drought Risk Kenya
 
-A production-ready spatial data science pipeline for computing a **Composite Flood–Drought Displacement Risk Index** at Kenya county level, scalable to the IGAD region.
+A reproducible spatial data pipeline that scores **flood hazard and drought hazard separately** for each of Kenya's 47 counties. It compares each county's rainfall with its own 1991–2020 climatology (SPI) and its vegetation with a multi-year baseline, then ranks counties for attention by population exposure. Every input is regional, so the method transfers to other IGAD countries.
 
 ---
 
@@ -12,6 +12,7 @@ flood_drought_risk_kenya/
 │   ├── ingestion/          # Data download & SHA-256 checksum verification
 │   │   ├── checksum.py
 │   │   ├── download_rainfall.py
+│   │   ├── download_rainfall_baseline.py   ← 1991–2020 CHIRPS climatology
 │   │   └── download_boundaries.py
 │   ├── preprocessing/      # Raster clipping & alignment
 │   │   ├── clip_raster.py
@@ -21,11 +22,12 @@ flood_drought_risk_kenya/
 │   │   ├── ndvi_deviation.py
 │   │   ├── population_density.py
 │   │   ├── slope.py
-│   │   └── risk_index.py       ← Composite Risk Index
+│   │   └── risk_index.py       ← Flood / drought hazard classes + priority
 │   └── visualization/
 │       └── risk_map.py
 ├── data/
 │   ├── raw/                # Source data (git-ignored, populated by pipeline)
+│   │   └── chirps/         # 30 years of baseline rainfall, cropped to Kenya
 │   ├── processed/          # Clipped rasters (git-ignored)
 │   └── checksums/          # SHA-256 manifests (versioned)
 ├── outputs/
@@ -58,9 +60,11 @@ pip install -r requirements.txt
 #      kenya_counties.geojson      (auto-downloaded if absent)
 #      rainfall_dec_2025.tif.gz    (auto-downloaded from CHIRPS if absent)
 #
+#      chirps/chirps_YYYY_12_aoi.tif (1991–2020 baseline; auto-downloaded, ~5 MB)
+#
 #    Optional — add for full index (pipeline degrades gracefully without them):
-#      ndvi_current.tif            (MODIS MOD13A3 current month)
-#      ndvi_baseline.tif           (MODIS long-term mean)
+#      ndvi_current.tif            (MODIS MOD13A1 monthly mean of 16-day composites)
+#      ndvi_baseline.tif           (MODIS same-month mean, 2019–2023)
 #      population_density.tif      (WorldPop 100 m)
 #      srtm_dem.tif                (SRTM 30 m elevation)
 
@@ -72,9 +76,11 @@ python pipeline.py --config config.yaml
 ```
 
 **Outputs written to:**
-- `outputs/reports/county_risk_report.csv` — tabular risk scores per county
-- `outputs/maps/kenya_risk_map.png` — dual-panel hazard + risk map
-- `outputs/maps/county_risk_ranking.png` — top-15 county bar chart
+- `outputs/reports/county_risk_report.csv` — SPI, hazard scores, classes and priority per county
+- `outputs/maps/kenya_risk_map.png` — three panels: SPI, flood class, drought class
+- `outputs/maps/county_risk_ranking.png` — top-15 priority counties, coloured by dominant hazard
+
+Interactive dashboard: `streamlit run dashboard.py`
 
 ---
 
@@ -87,34 +93,88 @@ The pipeline runs six sequential stages:
 | 1 | `src/ingestion/` | Download & verify source data (with checksum guard) |
 | 2 | `src/preprocessing/clip_raster.py` | Clip Africa-wide CHIRPS raster to Kenya extent |
 | 3 | *(internal)* | Load county GeoDataFrame, enforce CRS |
-| 4 | `src/indicators/` | Compute all four indicator layers |
-| 5 | `src/indicators/risk_index.py` | Assemble and categorise Composite Risk Index |
+| 4 | `src/indicators/` | SPI, NDVI deviation, population exposure, terrain |
+| 5 | `src/indicators/risk_index.py` | Flood and drought hazard scores, classes, priority |
 | 6 | `src/visualization/` | Export CSV report + PNG maps |
 
 ---
 
-## Risk Index Methodology
+## Hazard Methodology
 
-The Composite Risk Index is a weighted sum of four normalised indicators:
+Flood and drought are scored **separately**. An earlier version summed a rainfall z-score and an
+NDVI deficit into one index, which let a wet signal cancel a dry one and hid drought in the
+counties that needed it most.
 
-$$\text{Risk} = w_1 \cdot \hat{Z}_{rain} + w_2 \cdot \hat{D}_{NDVI} + w_3 \cdot \hat{P}_{pop} + w_4 \cdot \hat{S}_{slope}$$
+### 1. Rainfall anomaly: SPI against each county's own climatology
 
-| Component | Symbol | Source | Default Weight | Interpretation |
-|-----------|--------|--------|:--------------:|----------------|
-| Rainfall Z-Score | $\hat{Z}_{rain}$ | CHIRPS v2.0 (0.05°) | **0.40** | High positive Z → flood signal |
-| NDVI Deviation | $\hat{D}_{NDVI}$ | MODIS MOD13A3 (1 km) | **0.30** | Negative deviation → drought/vegetation stress |
-| Population Density | $\hat{P}_{pop}$ | WorldPop (100 m) | **0.20** | Higher density → greater human exposure |
-| Terrain Variability | $\hat{S}_{slope}$ | SRTM (30 m) | **0.10** | High relief std → runoff susceptibility |
+For the analysis month, each county's mean CHIRPS rainfall is compared with **the same calendar
+month in 1991–2020** (the WMO standard normal period). A gamma distribution is fitted to the 30
+baseline totals and the current total is mapped to a standard normal, giving the
+**Standardized Precipitation Index (SPI-1)** (McKee et al. 1993; WMO-No. 1090). Years with zero
+rain are handled with the standard mixed distribution. The pipeline also reports
+**% of normal**.
 
-### Normalisation procedure
+The earlier version z-scored counties against *each other*, which measured aridity rather than
+anomaly: Mandera and Wajir read as "dry" in every month, whatever the season was doing.
 
-1. **Rainfall Z-score** — computed cross-sectionally across all 47 counties for the analysis period; measures deviation from the national mean.
-2. **NDVI deviation** — **inverted** before normalisation (`-NDVI_dev`), so that negative NDVI anomalies (drought stress) produce high risk scores.
-3. **Population density** and **slope** — min-max normalised within-pipeline via `rasterstats` zonal means.
-4. All four components are independently scaled to **[0, 1]** via min-max before weighting.
-5. Counties are classified into risk tiers: **Low** (< 0.4) · **Medium** (0.4–0.7) · **High** (> 0.7).
+### 2. Hazard scores (fixed scales, not min-max)
 
-Weights and thresholds are fully configurable in `config.yaml` under `risk_weights` and `risk_categories`.
+$$\text{Flood} = \text{clip}\left(\frac{SPI}{2},\,0,\,1\right)$$
+
+$$\text{Drought} = 0.6 \cdot \text{clip}\left(\frac{-SPI}{2},\,0,\,1\right) + 0.4 \cdot \text{clip}\left(\frac{-\Delta NDVI}{0.10},\,0,\,1\right)$$
+
+The flood score is set to 0 when the county's monthly mean rainfall is below **50 mm**. In a dry
+month, SPI turns small totals into large anomalies: in December 2025, Turkana's 42 mm was 178% of
+normal and SPI 1.2. That is unusual rain, not a flood hazard.
+
+The saturation points (SPI 2, NDVI deficit 0.10) are fixed, so **a normal month produces no
+alerts** and scores can be compared across months. Min-max scaling guaranteed that some county
+was always "High".
+
+| Class | Score | SPI equivalent (rainfall only) |
+|-------|:-----:|:------------------------------:|
+| Normal | < 0.25 | \|SPI\| < 0.5 |
+| Watch | 0.25–0.50 | 0.5–1.0 |
+| Warning | 0.50–0.75 | 1.0–1.5 (WMO "moderately" wet/dry) |
+| Alert | ≥ 0.75 | ≥ 1.5 (WMO "severely" wet/dry) |
+
+### 3. Exposure and priority
+
+Population exposure is **log₁₀ of the county's total population** from the **2019 KNBS census**, min-max
+scaled. Exposure never changes a county's hazard class. It only orders counties within a class:
+
+$$\text{Priority} = \max(\text{Flood},\,\text{Drought}) \times (0.5 + 0.5 \cdot \text{Exposure})$$
+
+Total headcount is used instead of density because density would push sparsely settled
+pastoral counties to the bottom regardless of need.
+
+The census is used instead of the WorldPop 2020 raster total. That raster is projected from the
+2009 census and puts Mandera at about 3.1× and Wajir at about 2.2× their 2019 census counts.
+WorldPop is still reported as `population_worldpop` (see `data/reference/README.md`).
+
+### 4. Terrain: reported, not scored
+
+The county-level DEM standard deviation is included in the report for context. It is left out
+of the score because, at county scale, relief does not have a consistent sign. High relief marks
+flash-flood highlands, but the counties that flood most often (Tana River, Budalangi, the Kano
+plains) are flat riverine lowlands.
+
+All saturation points, weights and class bounds are in `config.yaml` under `hazard`.
+
+### Nodata handling
+
+Each source uses its own nodata sentinel (WorldPop −99999, MODIS −9999, SRTM 0; CHIRPS declares
+none but stores −9999). Zonal statistics read each raster's declared value. A single config
+value of −9999 previously let WorldPop's −99999 pixels into the county means, which set Homa Bay
+(Lake Victoria pixels) to 0 and compressed the other 46 counties into 0.88–1.0.
+
+### Known limitations
+
+- **County scale is coarse** for pastoral decisions; ward-level aggregation is the next step.
+- **SPI-1 captures one month.** Seasonal (SPI-3, OND/MAM) totals matter more for drought.
+- **Not yet validated against observed impacts.** The planned check is NDMA drought phases and the
+  April–May 2024 flood record.
+- **Riverine floods** driven by upstream rain (e.g. the Tana) are not captured by local rainfall.
 
 ---
 
@@ -122,11 +182,12 @@ Weights and thresholds are fully configurable in `config.yaml` under `risk_weigh
 
 | Dataset | Resolution | Provider |
 |---------|-----------|----------|
-| CHIRPS Rainfall | 0.05° (~5 km) | Climate Hazards Group, UCSB |
-| MODIS NDVI | 1 km monthly | NASA LPDAAC (MOD13A3) |
-| Population Density | 100 m | WorldPop |
-| SRTM DEM | 30 m | USGS EarthExplorer |
-| County Boundaries | Vector (ADM1) | geoBoundaries / KNBS |
+| CHIRPS v2.0 monthly rainfall, 1991–2025 | 0.05° (~5 km) | Climate Hazards Center, UCSB |
+| MODIS NDVI (MOD13A1, monthly mean of 16-day composites) | 500 m | NASA LP DAAC via Microsoft Planetary Computer |
+| County population (exposure) | County | KNBS 2019 Census, Vol. I |
+| Population (people per pixel, 2020, comparison only) | ~100 m | WorldPop |
+| SRTM DEM | 30 m | OpenTopography |
+| County Boundaries | Vector (ADM1) | geoBoundaries |
 
 ---
 
@@ -141,11 +202,11 @@ Weights and thresholds are fully configurable in `config.yaml` under `risk_weigh
 
 ## Policy Relevance
 
-Supports climate risk monitoring, anticipatory humanitarian action, and evidence-based prioritisation of vulnerable regions within Kenya and the IGAD region. The framework aligns with the IGAD Climate Prediction and Applications Centre (ICPAC) Early Warning standards.
+Intended to support climate risk monitoring, anticipatory action and prioritisation of counties for follow-up in Kenya and the wider IGAD region. Hazard classes follow WMO SPI categories. The tool is a research prototype, not an official forecast or warning product.
 
 ---
 
 ## Author
 
-**Laono Denis** — Spatial Data Scientist  
+**Denis Lelaono** — Data Scientist  
 Email: marklelaono933@gmail.com

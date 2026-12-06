@@ -1,7 +1,7 @@
-import numpy as np
 import geopandas as gpd
-import rasterstats
 from pathlib import Path
+
+from src.indicators._zonal import zonal, minmax
 
 
 def compute_slope_susceptibility(
@@ -10,11 +10,13 @@ def compute_slope_susceptibility(
     config: dict,
 ) -> gpd.GeoDataFrame:
     """
-    Proxy slope susceptibility from within-county DEM standard deviation.
-    High terrain variability → high runoff susceptibility → higher flood risk.
-    Normalized to [0, 1]. Falls back to zeros when DEM is absent.
+    Terrain variability (within-county DEM standard deviation), normalised to [0, 1].
+
+    Reported as context only, not scored: at county scale, high relief marks flash-flood
+    highlands, but the counties that flood most often (Tana River, Budalangi in Busia,
+    the Kano plains) are flat riverine lowlands, so the sign of the effect is not fixed.
+    Falls back to zeros when the DEM is absent.
     """
-    zs_cfg = config["zonal_stats"]
     col = config["columns"]["slope"]
 
     if not dem_path.exists():
@@ -23,17 +25,10 @@ def compute_slope_susceptibility(
         gdf[col] = 0.0
         return gdf
 
-    stats = rasterstats.zonal_stats(
-        gdf, str(dem_path), stats=["std"], nodata=zs_cfg["nodata"], all_touched=True
-    )
+    relief = zonal(gdf, dem_path, ["std"], config)["std"]
 
     gdf = gdf.copy()
-    raw = np.array([s["std"] if s["std"] is not None else 0.0 for s in stats])
-    r_min, r_max = raw.min(), raw.max()
-    if r_max > r_min:
-        gdf[col] = (raw - r_min) / (r_max - r_min)
-    else:
-        gdf[col] = 0.0
+    gdf[col] = minmax(relief)
 
-    print(f"  [OK] Slope susceptibility computed for {len(gdf)} counties.")
+    print(f"  [OK] Terrain variability computed for {len(gdf)} counties.")
     return gdf
