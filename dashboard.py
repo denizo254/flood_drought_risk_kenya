@@ -126,10 +126,12 @@ with map_col:
         },
         color_continuous_scale=scale,
         range_color=rng,
-        mapbox_style="carto-positron",
+        # Carto basemap tiles now need an API key and render "API KEY REQUIRED"
+        # watermarks; a plain background needs no external tile server.
+        mapbox_style="white-bg",
         zoom=5,
         center={"lat": 0.4, "lon": 37.9},
-        opacity=0.75,
+        opacity=0.9,
         height=520,
         title=f"{layer} by County",
         labels={
@@ -292,8 +294,13 @@ with st.expander("Full county data table", expanded=False):
             "Priority": st.column_config.ProgressColumn(
                 "Priority", min_value=0, max_value=1, format="%.2f"
             ),
+            "Rainfall (mm)": st.column_config.NumberColumn(format="%.0f"),
+            "Normal (mm)": st.column_config.NumberColumn(format="%.0f"),
             "% of normal": st.column_config.NumberColumn(format="%.0f%%"),
-            "Population": st.column_config.NumberColumn(format="%,d"),
+            "SPI-1": st.column_config.NumberColumn(format="%.2f"),
+            "NDVI deviation": st.column_config.NumberColumn(format="%.3f"),
+            # "%,d" is not a valid Streamlit format and showed an error marker per cell
+            "Population": st.column_config.NumberColumn(format="localized"),
             "People / km²": st.column_config.NumberColumn(format="%.0f"),
         },
     )
