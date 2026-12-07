@@ -28,7 +28,7 @@ def _tif(path, array, transform, nodata=None):
 # ── Missing data must not read as "normal" ─────────────────────────────────────
 def test_missing_spi_is_no_data_not_normal():
     out = compute_hazard_indices(_frame([np.nan, 1.6], [0.0, 0.0], [0.5, 0.5]), CONFIG)
-    assert out[COLS["flood_class"]].tolist() == ["No data", "Alert"]
+    assert out[COLS["flood_class"]].tolist() == ["No data", "Severe"]
     assert out[COLS["drought_class"]].iloc[0] == "No data"
     assert out[COLS["dominant_hazard"]].iloc[0] == "No data"
     assert np.isnan(out[COLS["priority"]].iloc[0])

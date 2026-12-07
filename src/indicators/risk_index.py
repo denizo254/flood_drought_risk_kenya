@@ -2,11 +2,11 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 
-CLASS_LABELS = ["Normal", "Watch", "Warning", "Alert"]
+CLASS_LABELS = ["Normal", "Watch", "Warning", "Severe"]
 
 
 def _classify(score: pd.Series, classes: dict) -> pd.Series:
-    bins = [-np.inf, classes["watch"], classes["warning"], classes["alert"], np.inf]
+    bins = [-np.inf, classes["watch"], classes["warning"], classes["severe"], np.inf]
     return pd.cut(score, bins=bins, labels=CLASS_LABELS, right=False).astype(object).fillna("No data")
 
 

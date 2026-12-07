@@ -60,11 +60,13 @@ hazard:
     rainfall: 0.6
     vegetation: 0.4
   # Class lower bounds on the 0-1 score; 0.5 / 0.75 correspond to SPI 1.0 / 1.5,
-  # the WMO "moderately" and "severely" wet/dry thresholds
+  # the WMO "moderately" and "severely" wet/dry thresholds. The top class is "Severe", not
+  # "Alert": NDMA's drought phases (Normal, Alert, Alarm, Emergency) use "Alert" for the
+  # mildest warning, so the same word would mean opposite things to county officers.
   classes:
     watch: 0.25
     warning: 0.50
-    alert: 0.75
+    severe: 0.75
   # Priority = max(flood, drought) x (floor + (1 - floor) x exposure)
   exposure_floor: 0.5
 

@@ -82,6 +82,8 @@ python pipeline.py --config config.yaml
 
 Interactive dashboard: `streamlit run dashboard.py`
 
+The dashboard's County Spotlight turns each county's result into a plain-language summary, a suggested action tied to the county contingency plan, and an SMS/WhatsApp-length message in English and Kiswahili (`src/visualization/briefing.py`; the Kiswahili is a draft for review). The data table can be downloaded as CSV.
+
 ---
 
 ## Execution Order
@@ -136,7 +138,7 @@ was always "High".
 | Normal | < 0.25 | \|SPI\| < 0.5 |
 | Watch | 0.25–0.50 | 0.5–1.0 |
 | Warning | 0.50–0.75 | 1.0–1.5 (WMO "moderately" wet/dry) |
-| Alert | ≥ 0.75 | ≥ 1.5 (WMO "severely" wet/dry) |
+| Severe | ≥ 0.75 | ≥ 1.5 (WMO "severely" wet/dry) |
 
 ### 3. Exposure and priority
 
@@ -196,7 +198,7 @@ value of −9999 previously let WorldPop's −99999 pixels into the county means
 - **SHA-256 checksums** — every downloaded file is verified against a stored manifest in `data/checksums/`. Re-runs skip already-verified files.
 - **No hardcoded paths** — all file names and column names live in `config.yaml`.
 - **pathlib throughout** — all file I/O uses `pathlib.Path` for cross-OS compatibility.
-- **Graceful degradation** — if optional rasters (NDVI, population, DEM) are absent, the pipeline substitutes zeros with a warning and continues.
+- **Missing data is shown, not hidden** — if the NDVI rasters or DEM are absent, those values are left empty (NaN) with a warning, never set to zero: drought then rests on rainfall alone, and terrain is not reported. A county with no rainfall data gets the class "No data" rather than "Normal". Exposure comes from the census table in `data/reference/`, which is part of the repository.
 
 ---
 

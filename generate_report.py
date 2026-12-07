@@ -22,7 +22,7 @@ from docx.shared import Cm, Pt, RGBColor
 ROOT = Path(__file__).parent
 OUT_PATH = ROOT / "outputs" / "reports" / "kenya_flood_drought_risk_report.docx"
 DASHBOARD_URL = "https://flooddroughtriskkenya-dfuqhmd2otleuftuahjvbp.streamlit.app/"
-CLASS_ORDER = ["Normal", "Watch", "Warning", "Alert"]
+CLASS_ORDER = ["Normal", "Watch", "Warning", "Severe"]
 FLOOD_FILL = dict(zip(CLASS_ORDER, ["E8EEF4", "9ECAE1", "3182BD", "08306B"]))
 DROUGHT_FILL = dict(zip(CLASS_ORDER, ["F4F0E8", "FDD49E", "FC8D59", "B30000"]))
 
@@ -127,7 +127,7 @@ def build_report(doc, config, df, ndvi_tags):
     flood_watch = at_least(df, "flood_class", "Watch")
     drought_w = at_least(df, "drought_class", "Warning")
     drought_watch = at_least(df, "drought_class", "Watch")
-    alerts = df[(df.flood_class == "Alert") | (df.drought_class == "Alert")]
+    alerts = df[(df.flood_class == "Severe") | (df.drought_class == "Severe")]
     dom = df["dominant_hazard"].value_counts()
     wettest = df.loc[df.spi_1.idxmax()]
     driest = df.loc[df.spi_1.idxmin()]
@@ -163,7 +163,7 @@ def build_report(doc, config, df, ndvi_tags):
         f"the 2019 KNBS census orders counties within a class but never changes the class. "
         f"In {period}, {len(flood_w)} counties reached flood Warning or higher and "
         f"{len(drought_w)} reached drought Warning or higher; "
-        f"{'none' if alerts.empty else len(alerts)} reached Alert. "
+        f"{'none' if alerts.empty else len(alerts)} reached Severe. "
         f"County SPI ranged from {driest.spi_1:+.2f} ({driest.shapeName}) to "
         f"{wettest.spi_1:+.2f} ({wettest.shapeName}). The highest-priority county was "
         f"{top.shapeName} ({top.dominant_hazard.lower()}-dominant, priority "
@@ -288,9 +288,9 @@ def build_report(doc, config, df, ndvi_tags):
         f"{n:g} saturates the vegetation term. The minimum of {hz['flood_min_rain_mm']} mm "
         f"prevents dry-season months, where a small total can still produce a large SPI, "
         f"from being read as flood hazard. Classes use lower bounds of {cl['watch']:g} "
-        f"(Watch), {cl['warning']:g} (Warning) and {cl['alert']:g} (Alert); for flood, "
-        f"{cl['warning']:g} and {cl['alert']:g} correspond to SPI {cl['warning'] * s:g} and "
-        f"{cl['alert'] * s:g}, the WMO 'moderately' and 'severely' wet thresholds. A county "
+        f"(Watch), {cl['warning']:g} (Warning) and {cl['severe']:g} (Severe); for flood, "
+        f"{cl['warning']:g} and {cl['severe']:g} correspond to SPI {cl['warning'] * s:g} and "
+        f"{cl['severe'] * s:g}, the WMO 'moderately' and 'severely' wet thresholds. A county "
         f"with no valid SPI is labelled 'No data' rather than 'Normal'."
     )
 
@@ -313,8 +313,8 @@ def build_report(doc, config, df, ndvi_tags):
         f"for both hazards. {len(flood_watch)} counties are at flood Watch or higher "
         f"({len(flood_w)} at Warning or higher) and {len(drought_watch)} at drought Watch "
         f"or higher ({len(drought_w)} at Warning or higher). "
-        + (f"Alert-level counties: {names(alerts.shapeName)}. " if len(alerts)
-           else "No county reached Alert, the WMO 'severely' wet or dry level. ")
+        + (f"Severe-level counties: {names(alerts.shapeName)}. " if len(alerts)
+           else "No county reached Severe, the WMO 'severely' wet or dry level. ")
         + f"County SPI ranged from {driest.spi_1:+.2f} in {driest.shapeName} "
         f"({driest.rainfall_pct_of_normal:.0f}% of normal) to {wettest.spi_1:+.2f} in "
         f"{wettest.shapeName} ({wettest.rainfall_pct_of_normal:.0f}% of normal)."
@@ -428,7 +428,7 @@ def build_report(doc, config, df, ndvi_tags):
         "Recommended next steps: (i) run the pipeline for each month to build a time "
         "series and multi-month SPI (SPI-3) for agricultural drought; (ii) validate the "
         "classes against NDMA drought phase classifications and recorded flood events; "
-        "(iii) lengthen the NDVI baseline; and (iv) link Warning and Alert classes to "
+        "(iii) lengthen the NDVI baseline; and (iv) link Warning and Severe classes to "
         "anticipatory-action triggers."
     )
 

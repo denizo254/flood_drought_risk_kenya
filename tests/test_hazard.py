@@ -58,12 +58,12 @@ def test_normal_month_raises_no_alerts():
 def test_flood_and_drought_do_not_cancel():
     # Dry rainfall plus browning vegetation must stay a drought, not net out to "medium".
     out = compute_hazard_indices(_frame([-1.6], [-0.12], [0.5]), CONFIG)
-    assert out[COLS["drought_class"]].iloc[0] == "Alert"
+    assert out[COLS["drought_class"]].iloc[0] == "Severe"
     assert out[COLS["flood_class"]].iloc[0] == "Normal"
     assert out[COLS["dominant_hazard"]].iloc[0] == "Drought"
 
 
-@pytest.mark.parametrize("spi, expected", [(0.6, "Watch"), (1.2, "Warning"), (1.6, "Alert")])
+@pytest.mark.parametrize("spi, expected", [(0.6, "Watch"), (1.2, "Warning"), (1.6, "Severe")])
 def test_flood_classes_follow_wmo_spi_bounds(spi, expected):
     out = compute_hazard_indices(_frame([spi], [0.0], [0.5]), CONFIG)
     assert out[COLS["flood_class"]].iloc[0] == expected

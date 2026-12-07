@@ -7,6 +7,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.visualization import briefing
+
 ROOT = Path(__file__).parent
 
 st.set_page_config(
@@ -16,7 +18,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-CLASS_ORDER = ["Normal", "Watch", "Warning", "Alert"]
+CLASS_ORDER = briefing.CLASS_ORDER
+PERIOD, PERIOD_SHORT, PERIOD_SW = "December 2025", "Dec 2025", "Des 2025"
 FLOOD_COLORS = dict(zip(CLASS_ORDER, ["#E8EEF4", "#9ECAE1", "#3182BD", "#08306B"]))
 DROUGHT_COLORS = dict(zip(CLASS_ORDER, ["#F4F0E8", "#FDD49E", "#FC8D59", "#B30000"]))
 HAZARD_COLORS = {"Flood": "#3182BD", "Drought": "#FC8D59", "None": "#BBBBBB", "No data": "#E0E0E0"}
@@ -88,6 +91,11 @@ st.caption(
     "Sources: CHIRPS v2.0 (SPI-1 against 1991–2020) · MODIS MOD13A1 NDVI (vs 2019–2023) · "
     "KNBS 2019 Census  |  Flood and drought are scored separately on fixed thresholds; "
     "population only orders counties within a class."
+)
+st.caption(
+    "**Hazard levels:** Normal → Watch → Warning → Severe, set on WMO rainfall-anomaly (SPI) "
+    "levels. They are not NDMA drought phases (Normal, Alert, Alarm, Emergency) and do not "
+    "replace NDMA or KMD bulletins."
 )
 
 # ── KPI row ───────────────────────────────────────────────────────────────────
@@ -186,6 +194,28 @@ m2.metric("SPI-1", f"{row['spi_1']:.2f}", _spi_label(row["spi_1"]), delta_color=
 m3.metric("Drought class", row["drought_class"])
 m4.metric("Flood class", row["flood_class"])
 m5.metric("Priority", f"{row['priority_score']:.2f}", f"Rank {rank} / {len(df)}", delta_color="off")
+
+# Plain-language briefing: what is happening, what to consider doing, a ready-to-send message
+_, head_cls = briefing.headline(row)
+brief_col, sms_col = st.columns([3, 2])
+with brief_col:
+    st.markdown("**What this means**")
+    st.write(briefing.summary(row, PERIOD))
+    box = {"Severe": st.error, "Warning": st.warning, "Watch": st.info, "No data": st.info}.get(head_cls, st.success)
+    box(f"**Suggested action:** {briefing.action(row)}")
+    st.caption("Suggested actions are prompts linked to the county contingency plan, "
+               "to be agreed with the county disaster risk management office.")
+with sms_col:
+    st.markdown("**SMS / WhatsApp preview**")
+    tab_en, tab_sw = st.tabs(["English", "Kiswahili"])
+    with tab_en:
+        msg = briefing.sms(row, PERIOD_SHORT)
+        st.code(msg, language=None, wrap_lines=True)
+        st.caption(f"{len(msg)} characters")
+    with tab_sw:
+        msg_sw = briefing.sms(row, PERIOD_SW, lang="sw")
+        st.code(msg_sw, language=None, wrap_lines=True)
+        st.caption(f"{len(msg_sw)} characters · draft translation")
 
 bar_col, scatter_col = st.columns(2)
 
@@ -303,4 +333,10 @@ with st.expander("Full county data table", expanded=False):
             "Population": st.column_config.NumberColumn(format="localized"),
             "People / km²": st.column_config.NumberColumn(format="%.0f"),
         },
+    )
+    st.download_button(
+        "Download table (CSV)",
+        display.to_csv(index=False).encode("utf-8"),
+        file_name=f"kenya_county_hazard_{PERIOD.lower().replace(' ', '_')}.csv",
+        mime="text/csv",
     )
